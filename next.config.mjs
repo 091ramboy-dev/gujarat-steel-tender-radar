@@ -2,6 +2,7 @@ export default {
   poweredByHeader: false,
   devIndicators: false,
   serverExternalPackages: [
+    'qrcode',
     'pg',
     'nodemailer',
     'mailparser',
@@ -19,13 +20,9 @@ export default {
           { key: 'X-Frame-Options', value: 'DENY' },
           { key: 'Referrer-Policy', value: 'no-referrer' },
           { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
-          {
-            key: 'Content-Security-Policy',
-            value:
-              "default-src 'self'; img-src 'self' data:; script-src 'self' 'unsafe-inline'" +
-              (process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : '') +
-              "; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-          },
+          { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
+          { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
+          { key: 'X-DNS-Prefetch-Control', value: 'off' },
         ],
       },
     ]

@@ -17,7 +17,7 @@
     "backup": "node scripts/backup.mjs",
     "test:browser": "node tests/browser.mjs",
     "test:official": "node tests/official.mjs",
-    "format": "prettier --write app lib scripts tests next.config.mjs"
+    "format": "prettier --write app lib scripts tests proxy.js next.config.mjs"
   },
   "description": "Private Gujarat steel tender and buyer enquiry workspace for Aarti Enterprise",
   "license": "UNLICENSED",
@@ -32,6 +32,7 @@
     "parse5": "^8.1.1",
     "pg": "^8.23.1",
     "playwright-core": "^1.66.1",
+    "qrcode": "1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "robots-parser": "^3.1.2",

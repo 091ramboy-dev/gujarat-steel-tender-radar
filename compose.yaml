@@ -10,7 +10,7 @@ x-common: &common
   security_opt: ["no-new-privileges:true"]
   cap_drop: ["ALL"]
   environment: &env
-    DATABASE_URL: &dburl postgresql://radar:${POSTGRES_PASSWORD:?required}@db:5432/radar
+    DATABASE_URL: postgresql://radar_runtime:${RADAR_DB_PASSWORD:?required}@db:5432/radar
     RADAR_KEY: ${RADAR_KEY:?required}
 services:
   db:
@@ -36,6 +36,8 @@ services:
     command: ["npm","run","setup"]
     environment:
       <<: *env
+      DATABASE_URL: &dburl postgresql://radar:${POSTGRES_PASSWORD:?required}@db:5432/radar
+      RADAR_DB_PASSWORD: ${RADAR_DB_PASSWORD:?required}
       ADMIN_EMAIL: ${ADMIN_EMAIL:?required}
       ADMIN_NAME: ${ADMIN_NAME:-Aarti Admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?required}

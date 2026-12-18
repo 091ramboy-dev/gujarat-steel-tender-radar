@@ -5,6 +5,7 @@ export const metadata = {
   description: 'Private tender and business enquiry workspace',
   robots: { index: false, follow: false },
 }
+export const dynamic = 'force-dynamic'
 export default function Layout({ children }) {
   return (
     <html lang="en-IN">

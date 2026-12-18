@@ -1,4 +1,5 @@
 'use client'
+import { CalendarExport } from './Personal'
 import { useEffect, useRef, useState } from 'react'
 import { X, ChevronDown, ChevronLeft, ChevronRight, Inbox, ArrowUpRight } from 'lucide-react'
 import { fmt, istDay, day, src, status, quantity, types, nextStep } from '../lib/core.mjs'
@@ -137,6 +138,7 @@ export function Calendar({ records, open, now }) {
         })}
       </div>
       <small>IST · Blue indicates deadlines, orange indicates follow-ups</small>
+      <CalendarExport records={records} now={now} />
     </div>
   )
 }

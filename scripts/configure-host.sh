@@ -18,12 +18,14 @@ if [[ ! "$origin" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?/?$ || ! "$admin" =~ ^
   exit 1
 fi
 db=$(openssl rand -hex 32)
+runtime=$(openssl rand -hex 32)
 vault=$(openssl rand -hex 32)
 backup=$(openssl rand -hex 32)
 password=$(openssl rand -hex 20)
 set -o noclobber
 cat > .env <<END
 POSTGRES_PASSWORD=$db
+RADAR_DB_PASSWORD=$runtime
 RADAR_KEY=$vault
 BACKUP_KEY=$backup
 RADAR_ORIGIN=${origin%/}

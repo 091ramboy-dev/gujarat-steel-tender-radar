@@ -1,4 +1,5 @@
 // Single-machine launch for a private HTTPS reverse proxy. Compose uses external PostgreSQL.
+import { provisionRuntime } from './runtime-role.mjs'
 import { cluster, localKey } from './local.mjs'
 import { hash, migrate, pool, one, random, query } from '../lib/db.mjs'
 import { spawn } from 'node:child_process'
@@ -9,8 +10,10 @@ import { once } from 'node:events'
 process.umask(0o077)
 const root = resolve('.runtime/live')
 const pg = await cluster('live', 55445, true)
+let runtimeURL
 try {
   await migrate()
+  runtimeURL = await provisionRuntime(localKey(root + '/runtime'))
   const pending = await one(
     'select setup_digest, setup_expires>now() as valid from settings where id=1 and not exists (select 1 from accounts)',
   )
@@ -33,8 +36,16 @@ try {
 } finally {
   await pool().end()
 }
-const env = { ...process.env }
-for (const k of ['ADMIN_EMAIL', 'ADMIN_PASSWORD', 'BACKUP_KEY', 'INTEGRATION_SECRETS', 'COOKIE_INSECURE'])
+const env = { ...process.env, DATABASE_URL: runtimeURL }
+for (const k of [
+  'ADMIN_EMAIL',
+  'POSTGRES_PASSWORD',
+  'RADAR_DB_PASSWORD',
+  'ADMIN_PASSWORD',
+  'BACKUP_KEY',
+  'INTEGRATION_SECRETS',
+  'COOKIE_INSECURE',
+])
   delete env[k]
 if (existsSync(root + '/network.env')) {
   const vars = parse(readFileSync(root + '/network.env'))
@@ -71,7 +82,9 @@ for (const sig of ['SIGTERM', 'SIGINT'])
       [...children].map(async (child) => {
         const stopped = once(child, 'exit')
         child.kill('SIGTERM')
+        const timeout = setTimeout(() => child.kill('SIGKILL'), 12000)
         await stopped
+        clearTimeout(timeout)
       }),
     )
     await pg.stop()
@@ -81,6 +94,7 @@ run('web', ['node_modules/next/dist/bin/next', 'start', '-p', '3000', '-H', '0.0
 run('worker', ['scripts/worker.mjs'])
 const backupEnv = {
   ...env,
+  DATABASE_URL: process.env.DATABASE_URL,
   BACKUP_KEY: localKey(root + '/backup'),
   BACKUP_DIR: root + '/snapshots',
   PATH: resolve('.runtime/pg-client') + ':' + env.PATH,

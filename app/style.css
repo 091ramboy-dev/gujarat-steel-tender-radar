@@ -2099,3 +2099,291 @@ td:nth-child(6) {
     max-height: 62vh;
   }
 }
+.syncBadge {
+  border-radius: 20px;
+  min-height: 29px;
+  padding: 4px 11px;
+  box-shadow: none;
+  font-size: 12px;
+  font-weight: 610;
+  background: #f6f8fb;
+  color: #5c677b;
+}
+.syncBadge i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.syncBadge.live {
+  border-color: #bde9db;
+  color: #00725a;
+  background: #ecfbf5;
+}
+.syncBadge.live i {
+  box-shadow: 0 0 0 3px #0c976d16;
+}
+.syncBadge.offline {
+  color: #aa311b;
+  background: #fff4ed;
+  border-color: #f2c6b9;
+}
+.syncBadge.polling {
+  color: #924d02;
+  background: #fff7e8;
+  border-color: #f0ce95;
+}
+.unreadCount {
+  position: absolute;
+  top: -3px;
+  right: -5px;
+  border-radius: 12px;
+  background: #e44d18;
+  color: white;
+  font-size: 10px;
+  line-height: 17px;
+  min-width: 19px;
+  padding: 0 4px;
+  border: 2px solid white;
+  font-weight: 680;
+}
+.accountPanel h3,
+.securityBox h3,
+.accountPanel summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.securityBox {
+  background: #f7f9fc;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 17px;
+}
+.accountPanel .qr {
+  display: block;
+  margin: auto;
+  max-width: 100%;
+}
+.device {
+  border-top: 1px solid var(--line);
+  padding: 12px 0 2px;
+  font-size: 13px;
+}
+.device small {
+  display: block;
+  margin-top: 5px;
+}
+.secretKey {
+  padding: 9px;
+  display: block;
+  background: #f4f5fa;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.backupCodes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  font-size: 13px;
+  background: #f7f8fb;
+  border-radius: 9px;
+  padding: 14px;
+  text-align: center;
+  user-select: all;
+}
+.alertLine {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  height: auto;
+}
+.alertLine.unread {
+  border-left: 3px solid var(--brand);
+  background: #fff9f4;
+}
+.task {
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 12px;
+  padding: 19px 0 5px;
+  overflow-wrap: anywhere;
+}
+.task h3,
+.task p {
+  margin: 0;
+}
+.task .taskName {
+  font-size: 16px;
+  font-weight: 660;
+  color: var(--ink);
+  text-align: left;
+  padding: 0;
+  min-height: 20px;
+  white-space: normal;
+  display: block;
+  margin: 0 0 6px;
+}
+.task .taskName:hover {
+  color: #c14303;
+}
+.task p {
+  color: #354661;
+  font-weight: 500;
+}
+.taskTime span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.taskTime:empty {
+  display: none;
+}
+@media (max-width: 1100px) {
+  .top .date {
+    display: none;
+  }
+}
+@media (max-width: 650px) {
+  .top .row {
+    gap: 8px;
+  }
+  .top strong {
+    font-size: 14px;
+    white-space: normal;
+  }
+  .top .right {
+    flex-shrink: 0;
+  }
+  .syncBadge {
+    padding: 4px 9px;
+    font-size: 11px;
+  }
+  .taskBoard {
+    padding: 16px;
+  }
+  .task .between {
+    flex-wrap: wrap;
+  }
+  .accountPanel .between {
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .backupCodes {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 400px) {
+  .top {
+    padding: 0 10px;
+  }
+  .syncBadge:not(.live) {
+    font-size: 0;
+    gap: 0;
+  }
+  .top .divider {
+    display: none;
+  }
+  .top strong {
+    max-width: 138px;
+  }
+}
+.historyPanel {
+  border-top: 1px solid var(--line);
+  padding-top: 15px;
+}
+.historyPanel .stack {
+  margin-top: 12px;
+}
+.runChart {
+  display: flex;
+  gap: 3px;
+  min-height: 30px;
+  background: var(--surface);
+  border-radius: 4px;
+  padding: 5px;
+}
+.runChart i {
+  flex: 1;
+  max-width: 23px;
+  border-radius: 3px;
+  background: #cc4b39;
+}
+.runChart i.ok {
+  background: #159d86;
+}
+.checkTable {
+  max-height: 310px;
+  overflow: auto;
+}
+@media (max-height: 800px) {
+  .navLabel {
+    margin: 18px 14px 8px;
+  }
+  nav button {
+    min-height: 38px;
+  }
+  .space {
+    min-height: 12px;
+  }
+}
+@media (max-height: 665px) {
+  aside .space {
+    display: none;
+  }
+  aside nav {
+    min-height: 0;
+    overflow-y: auto;
+    flex: 1;
+  }
+  aside .account {
+    flex-shrink: 0;
+  }
+}
+@media (max-width: 410px) {
+  .metric small {
+    font-size: 10px;
+  }
+}
+.personal {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+  padding-top: 20px;
+}
+.personal h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.personal input {
+  min-width: 0;
+}
+.personal button {
+  flex-shrink: 0;
+}
+.personal .viewName {
+  white-space: normal;
+  text-align: left;
+  color: #204872;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  max-width: 80%;
+  overflow-wrap: anywhere;
+}
+.ical {
+  padding-top: 18px;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.searchNote {
+  padding: 10px 22px;
+  display: block;
+}
+@media (max-width: 510px) {
+  .personal form {
+    flex-wrap: wrap;
+  }
+}

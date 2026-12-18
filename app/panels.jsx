@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { FileDown, Upload, Plus, RefreshCw, Check, Mail, Settings, FileText } from 'lucide-react'
 import { Dialog, Empty, Pill, Select, Out } from './widgets'
+import { CheckHistory } from './Live'
 import { GoogleSetup } from './Connections'
 import { Source } from './Art'
 import {
@@ -97,6 +98,7 @@ export function NewLead({ source, order, close, submit, busy, initial = {}, data
         .map((x) => x.trim())
         .filter(Boolean) || []
     const payload = { record, bulk }
+    if (initial.id && initial.version) payload.editing = { id: initial.id, version: initial.version }
     if (f?.size) {
       payload.name = f.name
       payload.data = await new Promise((resolve, reject) => {
@@ -387,13 +389,15 @@ function Values({ items, values, evidence, missing }) {
 }
 export function Detail(props) {
   const { lead: l, history, close, data, submit, busy, now } = props
-  const [editing, edit] = useState(false)
+  const [editing, edit] = useState(false),
+    [original] = useState(l)
+  const stale = original.version !== props.latestVersion
   if (editing)
     return (
       <NewLead
         {...props}
         initial={{
-          ...l,
+          ...original,
           sourceId: l.sourceId || history?.revisions.find((r) => r.source === l.source)?.external,
           original: history?.revisions.find((r) => r.source === l.source)?.data.original,
           pages: history?.revisions.find((r) => r.source === l.source)?.data.pages,
@@ -407,12 +411,18 @@ export function Detail(props) {
   return (
     <Dialog title={l.title} close={close} wide>
       <div className="pad stack">
+        {stale && (
+          <div className="callout" role="alert">
+            This lead changed while you were viewing it. Reopen the record for the latest details before
+            editing.
+          </div>
+        )}
         <div className="between">
           <div>
             <h3>{l.buyer}</h3>
             <p>
               {types[l.type]} · {l.private ? l.channel + ' · ' : ''}
-              {l.reference || l.sourceId || missing}
+              {l.reference || l.sourceId || missing} · Radar ID {l.id.slice(0, 8)}
             </p>
           </div>
           <Pill value={status(l, now)} />
@@ -427,7 +437,7 @@ export function Detail(props) {
           <FileLink path={'pdf/' + l.id} />
           {l.url && <Out href={l.url}>Original listing</Out>}
           {can && !l.locked && (
-            <button disabled={!history} onClick={() => edit(true)}>
+            <button disabled={!history || stale} onClick={() => edit(true)}>
               Update record
             </button>
           )}
@@ -481,7 +491,7 @@ export function Detail(props) {
                 {r.data.deadline ? fmt(r.data.deadline) : r.data.deadlineDate || missing}
               </p>
               <small>
-                Source record · {r.external} · {r.actor}
+                Source record · {r.external} {r.actor && ' · ' + r.actor}
               </small>
               <div className="row wrap">
                 {r.data.url && <Out href={r.data.url}>Source</Out>}
@@ -514,7 +524,11 @@ export function Detail(props) {
             className="stack"
             onSubmit={(e) => {
               const v = form(e)
-              submit('update/' + l.id, { ...v, reminder: instant(v.reminder) }, close)
+              submit(
+                'update/' + l.id,
+                { ...v, version: original.version, reminder: instant(v.reminder) },
+                close,
+              )
             }}
           >
             <h3>Follow-up</h3>
@@ -561,7 +575,7 @@ export function Detail(props) {
                 {props.notice}
               </div>
             )}
-            <button className="primary" disabled={busy}>
+            <button className="primary" disabled={busy || stale}>
               Save follow-up
             </button>
           </form>
@@ -639,7 +653,7 @@ export function Reports({ data, submit, busy }) {
     </div>
   )
 }
-export function Sources({ data, submit, busy, now, add, browse, importMail }) {
+export function Sources({ api, data, submit, busy, now, add, browse, importMail }) {
   return (
     <div className="stack">
       <div className="box">
@@ -672,6 +686,12 @@ export function Sources({ data, submit, busy, now, add, browse, importMail }) {
                 {fmt(row.checked)}
               </small>
               {row.message && <b>{row.message}</b>}
+              {row.enabled && ['index', 'gmail'].includes(s.mode) && (
+                <small>
+                  {row.state === 'failed' ? 'Retry' : 'Next scheduled check'} · {fmt(row.next_at)} IST
+                </small>
+              )}
+              {row.checked && <CheckHistory api={api} row={row} />}
               <div className="row wrap">
                 {s.url && <Out href={s.url}>Official page</Out>}
                 {!!row.notices && <button onClick={() => browse(s.id)}>Review {row.notices} notices</button>}

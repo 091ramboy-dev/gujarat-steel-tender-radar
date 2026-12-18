@@ -1,17 +1,27 @@
 import { z } from 'zod'
 import {
+  sessionCookie,
+  sessionKey,
+  currentUser,
+  checkRequest,
+  limit,
+  signIn,
+  securityDetails,
+  revoke,
+  accountChange,
+  RequestError,
+} from '../../../lib/security.mjs'
+import { stream } from '../../../lib/live.mjs'
+import {
   query,
   one,
   settings,
-  verify,
-  hash,
   vault,
   unseal,
-  random,
+  seal,
   audit,
   addUser,
   claimAdmin,
-  password as encode,
   transaction,
 } from '../../../lib/db.mjs'
 import { src, split, workflows } from '../../../lib/core.mjs'
@@ -38,6 +48,7 @@ const file = (name, content, type = 'application/pdf') =>
   })
 const short = z.string().trim().max(2000)
 const change = z.object({
+  version: z.number().int().positive().optional(),
   saved: z.boolean().optional(),
   stage: z.union([z.enum(workflows), z.literal('')]).optional(),
   note: short.optional(),
@@ -58,44 +69,33 @@ const config = z.object({
   monthly: clock,
   recipients: short,
 })
-const cookie = (token, age) => ({
-  'Set-Cookie':
-    'radar=' +
-    token +
-    '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' +
-    age +
-    (process.env.COOKIE_INSECURE === '1' ? '' : '; Secure'),
-})
-async function login(input) {
-  const { email, password } = z
-    .object({ email: z.email().max(250).toLowerCase(), password: z.string().max(512) })
-    .parse(input)
-  const row = await one(
-    "insert into attempts values($1,1,now()+interval '15 minutes') on conflict(id) do update set tries=case when attempts.until_at<now() then 1 else attempts.tries+1 end,until_at=case when attempts.until_at<now() then now()+interval '15 minutes' else attempts.until_at end returning tries",
-    [hash(email)],
-  )
-  if (row.tries > 8) return fail('Try again in 15 minutes', 429)
-  const user = await one('select * from accounts where email=$1 and not disabled', [email])
-  if (!(await verify(password, user?.pass))) {
-    await audit(email, 'Login rejected')
-    return fail('Invalid credentials', 401)
-  }
-  const token = random()
-  await query("insert into sessions values($1,$2,now()+interval '12 hours')", [hash(token), email])
-  await query('delete from attempts where id=$1', [hash(email)])
-  await audit(email, 'Login')
-  return json({ ok: true }, 200, cookie(token, 43200))
+async function login(input, req) {
+  const result = await signIn(input, req)
+  return result.token ? json({ ok: true }, 200, sessionCookie(result.token, 43200)) : json(result, 401)
 }
-async function readBytes(req) {
-  if (Number(req.headers.get('content-length')) > 12000000) throw Error('Upload too large')
+async function readBytes(req, max) {
+  const tooLarge = () => new RequestError('Upload too large', 413)
+  if (Number(req.headers.get('content-length')) > max) throw tooLarge()
   const chunks = []
   let size = 0
   for await (const chunk of req.body || []) {
     size += chunk.length
-    if (size > 12000000) throw Error('Upload too large')
+    if (size > max) throw tooLarge()
     chunks.push(chunk)
   }
   return Buffer.concat(chunks)
+}
+async function readJSON(req, max) {
+  const raw = await readBytes(req, max)
+  let data
+  try {
+    data = JSON.parse(raw.toString() || '{}')
+  } catch {
+    throw new RequestError('Invalid JSON')
+  }
+  if (!data || Array.isArray(data) || typeof data !== 'object')
+    throw new RequestError('Expected a JSON object')
+  return data
 }
 async function handle(req, ctx) {
   const [op, id] = (await ctx.params).path
@@ -105,32 +105,32 @@ async function handle(req, ctx) {
     const ok = row?.heartbeat && Date.now() - row.heartbeat < 240000
     return json({ database: true, worker: !!ok }, ok ? 200 : 503)
   }
-  const cfg = await settings()
-  if (op === 'hooks') return receive(req, id, await readBytes(req))
-  if (post && req.headers.get('x-radar') !== '1') return fail('Invalid origin', 403)
-  const token = hash(req.headers.get('cookie')?.match(/(?:^|; )radar=([a-f0-9]{64})/)?.[1] || '')
-  const body = post ? JSON.parse((await readBytes(req)).toString() || '{}') : {}
-  if (op === 'activate' && post) {
-    const entry = z
-      .object({
-        email: z.email().max(250).toLowerCase(),
-        password: z.string().min(12).max(512),
-        name: short.min(1).max(120),
-        code: short.min(1),
-      })
-      .parse(body)
-    if (!(await claimAdmin(entry))) return fail('Invalid or expired setup code', 403)
-    return login(entry)
+  checkRequest(req, op)
+  if (op === 'hooks') return receive(req, id, await readBytes(req, 1000000))
+  const token = sessionKey(req)
+  if (post && ['login', 'activate'].includes(op)) {
+    await limit('auth:all', 120)
+    const body = await readJSON(req, 4096)
+    if (op === 'activate' && post) {
+      const entry = z
+        .object({
+          email: z.email().max(250).toLowerCase(),
+          password: z.string().min(12).max(512),
+          name: short.min(1).max(120),
+          code: short.min(1),
+        })
+        .parse(body)
+      if (!(await claimAdmin(entry))) return fail('Invalid or expired setup code', 403)
+      return login({ email: entry.email, password: entry.password }, req)
+    }
+    return login(body, req)
   }
-  if (op === 'login' && post) return login(body)
   if (op === 'logout' && post) {
-    await query('delete from sessions where token=$1', [token])
-    return json({}, 200, cookie('', 0))
+    const ended = await one('delete from sessions where token=$1 returning email', [token])
+    if (ended) await audit(ended.email, 'Signed out')
+    return json({}, 200, sessionCookie())
   }
-  const user = await one(
-    'select a.email,name,role from accounts a join sessions s on a.email=s.email where token=$1 and expires>now() and not disabled',
-    [token],
-  )
+  const user = await currentUser(token)
   if (!user)
     return json(
       {
@@ -145,28 +145,122 @@ async function handle(req, ctx) {
     )
   const admin = user.role === 'admin',
     viewer = user.role === 'viewer'
-  if (op === 'password' && post) {
-    const creds = z.object({ current: z.string().max(512), next: z.string().min(12).max(512) }).parse(body)
-    const row = await one('select pass from accounts where email=$1', [user.email])
-    if (!(await verify(creds.current, row.pass))) return fail('Incorrect current password', 403)
-    const pass = await encode(creds.next)
-    await transaction(async (q) => {
-      await q('update accounts set pass=$2 where email=$1', [user.email, pass])
-      await q('delete from sessions where email=$1 and token<>$2', [user.email, token])
-      await audit(user.email, 'Password changed', '', q)
-    })
-    return json({ message: 'Password updated' })
+  if (!post && op === 'live') return stream(req, user, token)
+  if (!post && op === 'security') return json(await securityDetails(user))
+  if (post && op === 'touch') {
+    await query("update sessions set last_seen=now() where id=$1 and last_seen<now()-interval '30 seconds'", [
+      user.session,
+    ])
+    return json({ ok: true })
+  }
+  if (post && op === 'revoke') return json(await revoke(user, id))
+  if (post && (op === 'password' || op === 'mfa')) {
+    return json(await accountChange(user, op === 'password' ? op : id, await readJSON(req, 4096)))
+  }
+  if (post && op === 'read-alerts') {
+    const events = z
+      .array(z.string().regex(/^[a-z0-9_:.+-]{1,180}$/i))
+      .max(500)
+      .parse((await readJSON(req, 100000)).events)
+    await limit('read:' + user.email, 120)
+    await query('insert into alert_reads(email,event) select $1,unnest($2::text[]) on conflict do nothing', [
+      user.email,
+      events,
+    ])
+    await query("select pg_notify('radar_live','sync:'||id::text) from sessions where email=$1 and id<>$2", [
+      user.email,
+      user.session,
+    ])
+    return json({ ok: true })
+  }
+  if (post && op === 'search') {
+    await limit('search:' + user.email, 120)
+    const term = z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .parse((await readJSON(req, 2000)).term)
+    const ids = await query(
+      "select id from leads where ($1=false or record->>'private'='false') and strpos(lower(record::text),lower($2))>0",
+      [viewer, term],
+    )
+    return json({ ids: ids.map((r) => r.id) })
+  }
+  if (post && op === 'views') {
+    await limit('views:' + user.email, 40)
+    if (id) await query('delete from saved_views where id=$1 and email=$2', [z.uuid().parse(id), user.email])
+    else {
+      const view = z
+        .object({
+          name: z.string().trim().min(1).max(60),
+          tab: z.enum([
+            'Overview',
+            'Private Leads',
+            'Public Tenders',
+            'Confirmed Orders',
+            'Watchlist',
+            'Deadline Calendar',
+          ]),
+          scope: z.string().max(60),
+          sort: z.enum(['', 'fit', 'soon', 'late']),
+          calendar: z.boolean(),
+          filters: z.partialRecord(
+            z.enum(['search', 'buyer', 'grade', 'type', 'product', 'status', 'district', 'source', 'size']),
+            short,
+          ),
+        })
+        .parse(await readJSON(req, 16000))
+      await transaction(async (q) => {
+        await q('select 1 from accounts where email=$1 for update', [user.email])
+        const [total] = await q('select count(*)::int n from saved_views where email=$1', [user.email])
+        if (total.n >= 20) throw new RequestError('Remove a saved view before adding another. Maximum 20.')
+        await q('insert into saved_views(email,content) values($1,$2)', [
+          user.email,
+          seal(JSON.stringify(view)),
+        ])
+      })
+    }
+    await query("select pg_notify('radar_live','sync:'||id::text) from sessions where email=$1 and id<>$2", [
+      user.email,
+      user.session,
+    ])
+    return json({ message: id ? 'Saved view removed' : 'View saved' })
   }
   if (post && viewer) return fail('Read only', 403)
+  if (['generate', 'pdf'].includes(op)) await limit('print:' + user.email, 10)
+  if (post && ['mail-import', 'import'].includes(op)) await limit('upload:' + user.email, 75)
+  if (post) await limit('write:' + user.email, 180)
+  const body = post ? await readJSON(req, ['mail-import', 'import'].includes(op) ? 12000000 : 64000) : {}
+  const cfg = await settings()
   if (op === 'dashboard') {
     const secret = admin ? await vault() : {}
-    const leads = (await allLeads(cfg, Date.now(), viewer)).map(({ pages, original, ...l }) => ({
-      ...l,
-      search: [original, ...pages.map((p) => p.text)].join(' '),
-    }))
+    // An index refresh must not resend entire documents, raw emails or contact fields.
+    const leads = (await allLeads(cfg, Date.now(), viewer)).map(
+      ({
+        canonical,
+        original,
+        pages,
+        links,
+        buyerAddress,
+        contact,
+        proof,
+        terms,
+        evidence,
+        sourceId,
+        items,
+        ...l
+      }) => ({
+        ...l,
+        items: items.map(({ description, make, mtc, inspection, delivery, ...item }) => item),
+      }),
+    )
     const sources = (
       await query(
-        'select id,enabled,minutes,state,last_ok,checked,next_at,failures,message,jsonb_array_length(snapshot) as notices from sources order by id',
+        `select id,enabled,minutes,state,last_ok,checked,next_at,failures,message,jsonb_array_length(snapshot) as notices,
+           coalesce(hours.checks,0) checks,coalesce(hours.successes,0) successes
+          from sources left join (select source,count(*)::int checks,count(*) filter(where state='ok')::int successes
+            from source_checks where at>now()-interval '24 hours' group by source) hours on source=id order by id`,
       )
     ).map((s) => ({
       ...s,
@@ -185,6 +279,14 @@ async function handle(req, ctx) {
     const worker = (await one('select heartbeat from settings')).heartbeat
     return json({
       user,
+      views: (
+        await query('select id,content from saved_views where email=$1 order by created desc', [user.email])
+      ).map((r) => ({ id: r.id, ...JSON.parse(unseal(r.content)) })),
+      seen: (
+        await query('select event from alert_reads where email=$1 order by seen desc limit 5000', [
+          user.email,
+        ])
+      ).map((v) => v.event),
       users,
       leads,
       sources,
@@ -206,21 +308,36 @@ async function handle(req, ctx) {
       cfg: admin ? cfg : { ...cfg, recipients: '' },
     })
   }
+  if (!post && op === 'checks' && src(id)) {
+    const rows = await query(
+      'select at,state,entries,message from source_checks where source=$1 order by at desc limit 60',
+      [id],
+    )
+    return json({ rows })
+  }
   if (op === 'notices' && src(id)?.mode === 'index') {
     const row = await one('select last_ok,snapshot from sources where id=$1', [id])
     return json({ last: row?.last_ok, rows: row?.snapshot || [] })
   }
   if (op === 'history' || op === 'pdf') {
     z.uuid().parse(id)
-    const lead = (await allLeads(cfg, Date.now(), viewer)).find((l) => l.id === id)
+    const [lead] = await allLeads(cfg, Date.now(), viewer, id)
     if (!lead) return fail('Record unavailable', 404)
-    if (op === 'history') return json(await history(id))
+    if (op === 'history') {
+      const details = await history(id, lead.locked)
+      if (viewer) {
+        details.notes = []
+        for (const r of details.revisions) delete r.actor
+      }
+      if (lead.private) await audit(user.email, 'Viewed private evidence', id)
+      return json({ ...details, lead })
+    }
     await audit(user.email, 'Lead PDF', id)
     return file('radar-' + id + '.pdf', await leadPDF(lead))
   }
   if (op === 'document') {
     const row = await one(
-      "select attachment,filename from revisions where id=$1 and ($2=false or data->>'private'='false')",
+      "select r.attachment,r.filename from revisions r join leads l on l.id=r.lead where r.id=$1 and l.record->>'locked'='false' and ($2=false or r.data->>'private'='false')",
       [z.coerce.number().int().parse(id), viewer],
     )
     if (!row?.attachment) return fail('Unavailable', 404)
@@ -248,7 +365,16 @@ async function handle(req, ctx) {
     return json({ ...result, type: r.type })
   }
   if (op === 'import') {
-    const { record, name, data, bulk } = body
+    const { record, name, data, bulk, editing } = z
+      .object({
+        record: z.record(z.string(), z.unknown()),
+        name: short.optional(),
+        data: z.string().optional(),
+        bulk: z.boolean().optional(),
+        editing: z.object({ id: z.uuid(), version: z.number().int().positive() }).optional(),
+      })
+      .parse(body)
+    if (data && !name) return fail('Upload needs a filename')
     const bytes = data ? Buffer.from(data, 'base64') : null
     if (bytes?.length > 8000000) return fail('Maximum size 8 MB')
     if (bulk && bytes) {
@@ -269,7 +395,7 @@ async function handle(req, ctx) {
       if (/\.eml$/i.test(name)) return fail('Use Import email for Gmail or Justdial exports')
       else record.pages = await extract(bytes, name)
     }
-    const result = await ingest(record, user.email, { cfg, file: bytes, filename: name })
+    const result = await ingest(record, user.email, { cfg, file: bytes, filename: name, editing })
     return json({
       ...result,
       message: result.result === 'duplicate' ? 'Already imported' : 'Record ' + result.result,
@@ -342,9 +468,14 @@ async function handle(req, ctx) {
     return json({ message: 'Account created' })
   }
   if (op === 'disable' && body.email !== user.email) {
-    await query('update accounts set disabled=true where email=$1', [body.email])
-    await query('delete from sessions where email=$1', [body.email])
-    await audit(user.email, 'Account disabled', body.email)
+    const email = z.email().toLowerCase().parse(body.email)
+    if (email === user.email) return fail('Cannot disable your own account')
+    await transaction(async (q) => {
+      const rows = await q('update accounts set disabled=true where email=$1 returning email', [email])
+      if (!rows.length) throw new RequestError('Unknown account')
+      await q('delete from sessions where email=$1', [email])
+      await audit(user.email, 'Account disabled', email, q)
+    })
     return json({ message: 'Account disabled' })
   }
   return fail('Unavailable', 404)
@@ -353,6 +484,12 @@ async function route(req, ctx) {
   try {
     return await handle(req, ctx)
   } catch (e) {
+    if (e instanceof RequestError) return fail(e.message, e.status)
+    if (e.code === 'RADAR_CONFLICT')
+      return fail(
+        'This record changed on another device. Reopen it to review the latest version before saving.',
+        409,
+      )
     if (e instanceof z.ZodError) return fail(e.issues[0].path.join(' · ') + ' — ' + e.issues[0].message)
     if (e.code === '23505') return fail('This entry already exists', 409)
     if (

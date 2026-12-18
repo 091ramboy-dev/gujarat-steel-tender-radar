@@ -1,4 +1,7 @@
 'use client'
+import { SaveViews } from './Personal'
+import Account from './Account'
+import { AlertsDialog, ConnectionBadge, ConnectionDialog, Tasks, remaining, useUpdates } from './Live'
 import { useEffect, useState, useRef } from 'react'
 import {
   LayoutDashboard,
@@ -28,7 +31,7 @@ import {
   EyeOff,
   ArrowRight,
   Mail,
-  LogOut,
+  ListChecks,
   X,
   ArrowUpDown,
   CalendarClock,
@@ -44,7 +47,6 @@ import { Coverage, MailImport, NoticeBrowser } from './Connections'
 import { Detail, NewLead, Reports, Sources, Preferences } from './panels'
 import {
   active,
-  alerts,
   closing,
   day,
   districts,
@@ -70,6 +72,7 @@ const menu = [
   ['Reports', ChartNoAxesCombined],
   ['Source Health', Radio],
   ['Settings', Settings],
+  ['Action queue', ListChecks],
 ]
 async function api(path, body) {
   const r = await fetch(
@@ -84,7 +87,11 @@ async function api(path, body) {
   )
   const result = await r.json()
   if (!r.ok)
-    throw Object.assign(Error(result.error || 'Request failed'), { status: r.status, setup: result.setup })
+    throw Object.assign(Error(result.error || 'Request failed'), {
+      status: r.status,
+      setup: result.setup,
+      mfa: result.mfa,
+    })
   return result
 }
 const scopes = ['All opportunities', 'New today', 'Closing soon', 'Changed', 'Saved']
@@ -179,6 +186,7 @@ function cutoff(l, n) {
   return (
     <div className={'lines' + (urgent ? ' urgent' : '')}>
       <b>{fmt(l.deadline, { day: '2-digit', month: 'short', year: 'numeric' })}</b>
+      {urgent && <small>{remaining(l.deadline, n)} left</small>}
       <small>{fmt(l.deadline, { hour: 'numeric', minute: '2-digit', hour12: true })}</small>
     </div>
   )
@@ -204,7 +212,8 @@ function matchesScope(l, scope, n) {
   }
 }
 function Login({ submit, busy, setup }) {
-  const [visible, toggle] = useState(false)
+  const [visible, toggle] = useState(false),
+    [mfa, challenge] = useState(false)
   return (
     <div className="gateway">
       <section className="industrial">
@@ -229,7 +238,11 @@ function Login({ submit, busy, setup }) {
         <form
           onSubmit={(e) => {
             e.preventDefault()
-            submit(setup ? 'activate' : 'login', Object.fromEntries(new FormData(e.currentTarget)))
+            submit(setup ? 'activate' : 'login', Object.fromEntries(new FormData(e.currentTarget))).then(
+              (e) => {
+                if (e?.mfa) challenge(true)
+              },
+            )
           }}
         >
           <div className="security">
@@ -285,6 +298,19 @@ function Login({ submit, busy, setup }) {
               </button>
             </span>
           </label>
+          {mfa && !setup && (
+            <label>
+              Authenticator or recovery code
+              <input
+                autoFocus
+                name="code"
+                autoComplete="one-time-code"
+                required
+                maxLength="32"
+                placeholder="Six-digit code or a recovery code"
+              />
+            </label>
+          )}
           <button disabled={busy} className="primary">
             {busy ? 'Please wait…' : setup ? 'Create admin account' : 'Sign in'} <ArrowRight />
           </button>
@@ -312,28 +338,68 @@ export default function Home() {
     [tab, setTab] = useState('Overview'),
     [scope, setScope] = useState(''),
     [filters, filter] = useState({}),
+    [search, setSearch] = useState({ term: '', ids: new Set() }),
     [page, setPage] = useState(1),
     [sort, order] = useState(''),
     [calendar, setCalendar] = useState(false)
-  const timer = useRef()
+  const timer = useRef(),
+    generation = useRef(0)
   function toast(v) {
     setNotice(v)
     clearTimeout(timer.current)
     timer.current = setTimeout(() => setNotice(''), 4200)
   }
+  function expire() {
+    generation.current++
+    close()
+    reset()
+    setTab('Overview')
+    setNav(false)
+    setDetail(null)
+    setData(null)
+    setSetup(false)
+    setAuth(false)
+    setNotice('')
+  }
+  const term = filters.search?.trim() || ''
+  useEffect(() => {
+    if (!data || !term) {
+      setSearch({ term: '', ids: new Set() })
+      return
+    }
+    let valid = true
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api('search', { term })
+        if (valid) setSearch({ term, ids: new Set(result.ids) })
+      } catch (e) {
+        if (valid) setSearch({ term, ids: new Set(), failure: true })
+      }
+    }, 230)
+    return () => {
+      valid = false
+      clearTimeout(timer)
+    }
+  }, [term, data])
+  const stream = useUpdates({ data, now, setNow, load, api, expire, toast })
   async function load() {
+    const version = ++generation.current
     try {
       const v = await api('dashboard')
+      if (version !== generation.current) return
+      if (data && v.user.session !== data.user.session) {
+        window.location.reload()
+        return
+      }
       setData(v)
       setNow(Date.now())
       setError('')
       setAuth(true)
     } catch (e) {
+      if (version !== generation.current) return
       if (e.status === 401) {
+        expire()
         setSetup(!!e.setup)
-        close()
-        setData(null)
-        setAuth(false)
       } else setError('Unable to refresh. ' + e.message)
     }
   }
@@ -349,15 +415,24 @@ export default function Home() {
         load()
       }
     } else load()
-    const t = setInterval(load, 60000)
-    return () => clearInterval(t)
   }, [])
   useEffect(() => {
+    let current = true
     setDetail(null)
     if (activeId)
       api('history/' + activeId)
-        .then(setDetail)
-        .catch((e) => toast(e.message))
+        .then((result) => {
+          if (current) setDetail(result)
+        })
+        .catch((e) => {
+          if (current) {
+            toast(e.message)
+            close()
+          }
+        })
+    return () => {
+      current = false
+    }
   }, [activeId])
   async function submit(path, body = {}, success) {
     if (busy) return
@@ -366,16 +441,16 @@ export default function Home() {
       const result = await api(path, body)
       if (result.message) toast(result.message)
       if (path === 'logout') {
-        setData(null)
-        setSetup(false)
-        setAuth(false)
-        close()
+        expire()
         return
       }
       await load()
       if (success) success(result)
     } catch (e) {
+      if (e.status === 401 && path !== 'login') expire()
+      if (e.status === 409) await load()
       toast(e.message)
+      return e
     } finally {
       setBusy(false)
     }
@@ -443,7 +518,7 @@ export default function Home() {
   const viewer = user.role === 'viewer',
     admin = user.role === 'admin'
   const selected = leads.find((l) => l.id === activeId)
-  const inbox = leads.flatMap((l) => alerts(l, now).map((title) => ({ l, title })))
+
   const overview = tab === 'Overview',
     watch = tab === 'Watchlist',
     isList = menu.slice(0, 6).some(([t]) => t === tab)
@@ -486,7 +561,9 @@ export default function Home() {
         ([k, v]) =>
           !v ||
           (k === 'search'
-            ? JSON.stringify(l).toLowerCase().includes(v.toLowerCase())
+            ? !term ||
+              (search.term === term && search.ids.has(l.id)) ||
+              JSON.stringify(l).toLowerCase().includes(term.toLowerCase())
             : k === 'size'
               ? JSON.stringify(l.items).toLowerCase().includes(v.toLowerCase())
               : k === 'source' && v === 'gmail'
@@ -517,7 +594,7 @@ export default function Home() {
       setImportSource(id)
       show('email')
     }
-  const details = { browse, importMail, data, submit, busy, close, now, add, open, show, notice }
+  const details = { api, browse, importMail, data, submit, busy, close, now, add, open, show, notice }
   const gaps = sources.filter((s) => ['Failed', 'Delayed'].includes(health(s, now)))
   const failures =
     sources.some((s) => ['Failed', 'Delayed'].includes(health(s, now))) ||
@@ -532,6 +609,7 @@ export default function Home() {
     'Public Tenders': 'Official material purchases, projects and buyer history',
     'Private Leads': 'Buyer enquiries and unverified prospects',
     'Confirmed Orders': 'Purchase orders and written acceptances',
+    'Action queue': 'Assignments, reminders and upcoming deadlines · IST',
     Watchlist: cfg.wide ? 'Saved records and wider Gujarat matches' : 'Your saved opportunities',
     Reports: 'Report archive and scheduled delivery · IST',
     'Deadline Calendar': 'Submission cutoffs, required dates and follow-ups · IST',
@@ -545,7 +623,7 @@ export default function Home() {
         <Brand />
         <nav>
           {menu.map(([name, I], i) =>
-            viewer && [2, 3, 6, 8].includes(i) ? null : (
+            viewer && [2, 3, 6, 8, 9].includes(i) ? null : (
               <div key={name}>
                 {[0, 5].includes(i) && <div className="navLabel">{i === 0 ? 'Workspace' : 'Tools'}</div>}
                 <button className={tab === name ? 'active' : ''} onClick={() => go(name)} title={name}>
@@ -589,6 +667,7 @@ export default function Home() {
             <strong>Gujarat Steel Tender Radar</strong>
           </div>
           <div className="row right">
+            <ConnectionBadge stream={stream} error={error} show={show} />
             <span className="date">
               <CalendarDays size={16} />
               {fmt(now, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
@@ -596,7 +675,11 @@ export default function Home() {
             <div className="divider" />
             <button className="plain bell" aria-label="Notifications" onClick={() => show('notifications')}>
               <Bell size={20} />
-              {(inbox.length > 0 || failures) && <i />}
+              {!!stream.unread.length && (
+                <span className="unreadCount">
+                  {stream.unread.length > 99 ? '99+' : stream.unread.length}
+                </span>
+              )}
             </button>
           </div>
         </header>
@@ -705,6 +788,7 @@ export default function Home() {
                     placeholder="Search opportunities..."
                     aria-label="Search opportunities"
                     type="search"
+                    maxLength={200}
                     value={filters.search || ''}
                     onChange={(e) => set('search', e.target.value)}
                   />
@@ -745,6 +829,16 @@ export default function Home() {
                     Reset
                   </button>
                 </div>
+              )}
+              {term && search.term !== term && (
+                <small className="searchNote" role="status">
+                  Searching the source text…
+                </small>
+              )}
+              {term && search.term === term && search.failure && (
+                <p className="searchNote" role="alert">
+                  Source search unavailable. Showing matches from the dashboard fields only.
+                </p>
               )}
               {calendar ? (
                 <Calendar records={result} open={open} now={now} />
@@ -845,7 +939,7 @@ export default function Home() {
                                 className={'plain save ' + (l.saved ? 'saved' : '')}
                                 onClick={(e) => {
                                   e.stopPropagation()
-                                  submit('update/' + l.id, { saved: !l.saved })
+                                  submit('update/' + l.id, { saved: !l.saved, version: l.version })
                                 }}
                               >
                                 <Bookmark fill={l.saved ? 'currentColor' : 'none'} />
@@ -886,6 +980,7 @@ export default function Home() {
           {((overview && !!base.length) || tab === 'Public Tenders') && (
             <Coverage data={data} now={now} go={go} browse={browse} importMail={importMail} />
           )}
+          {tab === 'Action queue' && !viewer && <Tasks {...details} />}
           {tab === 'Reports' && <Reports {...details} />}
           {tab === 'Settings' && <Preferences {...details} />}
           {tab === 'Source Health' && <Sources {...details} />}
@@ -913,7 +1008,15 @@ export default function Home() {
       {modal === 'new' && (
         <NewLead {...details} initial={draft} source={importSource} order={tab === 'Confirmed Orders'} />
       )}
-      {modal === 'detail' && selected && <Detail {...details} lead={selected} history={detail} />}
+      {modal === 'detail' &&
+        selected &&
+        (detail?.lead?.id === selected.id ? (
+          <Detail {...details} lead={detail.lead} latestVersion={selected.version} history={detail} />
+        ) : (
+          <Dialog title="Loading record" close={close}>
+            <div className="pad">Retrieving source evidence…</div>
+          </Dialog>
+        ))}
       {modal === 'filters' && (
         <Dialog title="Filter opportunities" close={close}>
           <div className="pad">
@@ -954,76 +1057,28 @@ export default function Home() {
                 Show {result.length} records
               </button>
             </div>
+            <SaveViews
+              views={data.views || []}
+              active={{ tab, filters, scope, sort, calendar }}
+              submit={submit}
+              busy={busy}
+              notice={notice}
+              apply={(v) => {
+                go(v.tab)
+                filter(v.filters)
+                setScope(v.scope)
+                order(v.sort)
+                setCalendar(v.calendar)
+              }}
+            />
           </div>
         </Dialog>
       )}
-      {modal === 'notifications' && (
-        <Dialog title="Notifications" close={close}>
-          <div className="pad stack">
-            {failures && <button onClick={() => go('Source Health')}>Check coverage gaps</button>}
-            {!inbox.length && (
-              <Empty title="No alerts" hint="Matches, changes, deadlines and reminders appear here." />
-            )}
-            {inbox.map(({ l, title }) => (
-              <button className="notification" key={title + l.id} onClick={() => open(l)}>
-                <span className="lines">
-                  <b>{title}</b>
-                  <small>
-                    {l.title} · {l.buyer}
-                  </small>
-                </span>
-                <ChevronRight />
-              </button>
-            ))}
-          </div>
-        </Dialog>
+      {modal === 'connection' && (
+        <ConnectionDialog {...details} go={go} error={error} load={load} stream={stream} />
       )}
-      {modal === 'account' && (
-        <Dialog title={user.name} close={close}>
-          <div className="pad stack">
-            <p>
-              {user.email} · {user.role}
-            </p>
-            {admin && (
-              <button onClick={() => go('Settings')}>
-                <Settings />
-                Settings
-              </button>
-            )}
-            <details>
-              <summary>Change password</summary>
-              <form
-                className="stack"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  submit('password', Object.fromEntries(new FormData(e.currentTarget)), close)
-                }}
-              >
-                <label>
-                  Current password
-                  <input type="password" name="current" required autoComplete="current-password" />
-                </label>
-                <label>
-                  New password
-                  <input
-                    type="password"
-                    name="next"
-                    minLength={12}
-                    maxLength={512}
-                    required
-                    autoComplete="new-password"
-                  />
-                </label>
-                <button disabled={busy}>Update password and sign out other devices</button>
-              </form>
-            </details>
-            <button onClick={() => submit('logout')}>
-              <LogOut />
-              Sign out
-            </button>
-          </div>
-        </Dialog>
-      )}
+      {modal === 'notifications' && <AlertsDialog {...details} go={go} stream={stream} />}
+      {modal === 'account' && <Account {...details} api={api} load={load} user={user} go={go} />}
       {pop}
     </div>
   )

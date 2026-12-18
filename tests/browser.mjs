@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { setTimeout as wait } from 'node:timers/promises'
+import { provisionRuntime } from '../scripts/runtime-role.mjs'
+import { otp } from '../lib/security.mjs'
+import { unseal } from '../lib/db.mjs'
 import { cluster } from '../scripts/local.mjs'
 import { pool, query, one, migrate, hash, random } from '../lib/db.mjs'
 const db = await cluster('ui-' + process.pid, 55446)
@@ -11,6 +14,7 @@ let web
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' })
 try {
   await migrate()
+  const runtimeURL = await provisionRuntime(random())
   const code = random(),
     admin = { name: 'QA admin', email: 'admin@example.invalid', password: random(), code }
   await query(
@@ -33,7 +37,10 @@ try {
   web = spawn(
     process.execPath,
     ['node_modules/next/dist/bin/next', 'start', '-p', '3111', '-H', '127.0.0.1'],
-    { env: { ...process.env, COOKIE_INSECURE: '1' }, stdio: 'inherit' },
+    {
+      env: { ...process.env, DATABASE_URL: runtimeURL, COOKIE_INSECURE: '1', RADAR_ORIGIN: origin },
+      stdio: 'inherit',
+    },
   )
   for (let i = 0; i < 100; i++) {
     const r = await fetch(origin + '/api/health').catch(() => null)
@@ -48,11 +55,16 @@ try {
     if (r.status() >= 400 && r.status() !== 401 && r.url().includes('/api/'))
       console.error(r.url(), r.status(), await r.text())
   })
-  await page.goto(origin)
+  const response = await page.goto(origin)
+  const csp = response.headers()['content-security-policy']
+  assert.match(csp, /script-src 'nonce-/)
+  assert.ok(!csp.split('script-src ')[1].split(';')[0].includes('unsafe-inline'))
+  assert.notEqual(csp, (await fetch(origin)).headers.get('content-security-policy'))
   for (const [key, value] of Object.entries(admin))
     await page.locator('input[name="' + key + '"]').fill(value)
   await page.getByRole('button', { name: 'Create admin account' }).click()
   await page.getByText('Public notice checks').waitFor()
+  await page.getByRole('button', { name: 'Dashboard updates · Live' }).waitFor()
   const replay = await fetch(origin + '/api/activate', {
     method: 'POST',
     headers: { 'x-radar': '1' },
@@ -126,6 +138,86 @@ try {
     await page.setViewportSize({ width, height: 860 })
     assert.equal(await page.evaluate(() => document.body.scrollWidth), width)
   }
+  await page.setViewportSize({ width: 1280, height: 900 })
+  // Two independently authenticated browser contexts. All rows are in the disposable test database.
+  const second = await browser.newPage()
+  second.setDefaultTimeout(8000)
+  second.on('pageerror', (e) => errors.push(e.message))
+  await second.goto(origin)
+  await second.locator('input[name=email]').fill(admin.email)
+  await second.locator('input[name=password]').fill(admin.password)
+  await second.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await second.getByRole('button', { name: 'Dashboard updates · Live' }).waitFor()
+  const unique = 'SS 304 plate live check'
+  const start = Date.now()
+  const imported = await page.request.post(origin + '/api/import', {
+    headers: { 'X-Radar': '1' },
+    data: {
+      record: {
+        buyer: 'Temporary workshop',
+        source: 'call',
+        sourceId: 'live-test',
+        title: unique,
+        delivery: 'Sanand',
+        channel: 'Direct',
+        type: 'enquiry',
+        original: 'Please quote for 1 plate',
+      },
+    },
+  })
+  assert.equal(imported.status(), 200)
+  const lead = (await imported.json()).id
+  await second.getByRole('button', { name: unique, exact: true }).waitFor()
+  const latency = Date.now() - start
+  assert.ok(latency < 6000)
+  console.log('Second browser received the new lead in ' + latency + ' ms')
+  await second.getByRole('button', { name: unique, exact: true }).click()
+  const update = await page.request.post(origin + '/api/update/' + lead, {
+    headers: { 'X-Radar': '1' },
+    data: { version: 1, action: 'Verify the next shift' },
+  })
+  assert.equal(update.status(), 200)
+  await second.getByText(/This lead changed while/).waitFor()
+  assert.ok(await second.getByRole('button', { name: 'Save follow-up' }).isDisabled())
+  await second.keyboard.press('Escape')
+  await btn('Action queue').click()
+  await page.getByRole('button', { name: /^Unassigned ·/ }).click()
+  const card = page.locator('article.task').filter({ hasText: unique })
+  await card.getByRole('button', { name: 'Assign to me' }).click()
+  await page.getByRole('button', { name: /^My queue · 1/ }).click()
+  await card.getByRole('button', { name: 'Remind in 1 hour' }).click()
+  await card.getByText(/Follow-up ·/).waitFor()
+  await btn('Notifications').click()
+  await btn('Mark all read').click()
+  await page.getByText('Unread (0)', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('button.account').click()
+  await btn('Revoke').click()
+  await second.getByRole('button', { name: 'Sign in', exact: true }).waitFor()
+  await second.close()
+  await btn('Set up authenticator').click()
+  await field('current').fill(admin.password)
+  await btn('Show QR code').click()
+  await page.locator('dialog img.qr').waitFor()
+  const pending = await one('select pending_seed from sessions where pending_seed is not null')
+  const codeForTest = otp(unseal(pending.pending_seed), Math.floor(Date.now() / 30000))
+  await field('code').fill(codeForTest)
+  await btn('Verify and enable').click()
+  const backup = await page.locator('.backupCodes code').first().innerText()
+  await btn('I’ve saved my recovery codes').click()
+  await btn('Sign out').click()
+  await page.locator('input[name=email]').fill(admin.email)
+  await page.locator('input[name=password]').fill(admin.password)
+  await btn('Sign in').click()
+  await page.locator('input[name=code]').fill(backup)
+  await btn('Sign in').click()
+  await page.getByRole('button', { name: 'Dashboard updates · Live' }).waitFor()
+  await page.locator('button.account').click()
+  await page.getByText('9 single-use recovery codes left.').waitFor()
+  await page.keyboard.press('Escape')
+  console.log(
+    'CSP nonce, live conflict detection, task assignment, alerts, revocation, authenticator and recovery login passed',
+  )
   assert.deepEqual(errors, [])
   console.log(
     'Browser import, workflow, history, record edits, export, lead & report PDF, health, calendar and responsive views passed',
