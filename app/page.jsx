@@ -74,16 +74,17 @@ const menu = [
   ['Settings', Settings],
   ['Action queue', ListChecks],
 ]
-async function api(path, body) {
+async function request(path, body, session) {
+  const binding = session ? { 'X-Radar-Session': session } : {}
   const r = await fetch(
     '/api/' + path,
     body
       ? {
           method: 'POST',
           body: JSON.stringify(body),
-          headers: { 'X-Radar': '1', 'Content-Type': 'application/json' },
+          headers: { ...binding, 'X-Radar': '1', 'Content-Type': 'application/json' },
         }
-      : { cache: 'no-store' },
+      : { headers: binding, cache: 'no-store', signal: AbortSignal.timeout(15000) },
   )
   const result = await r.json()
   if (!r.ok)
@@ -343,7 +344,29 @@ export default function Home() {
     [sort, order] = useState(''),
     [calendar, setCalendar] = useState(false)
   const timer = useRef(),
-    generation = useRef(0)
+    generation = useRef(0),
+    sessionRef = useRef(null)
+  const session = data?.user.session
+  const api = (path, body) => request(path, body, session)
+  // Drop the rendered workspace at the last confirmed server cutoff even if the network vanishes.
+  // No document, notification or credential is cached for offline use.
+  useEffect(() => {
+    if (!session) return
+    function check() {
+      if (sessionRef.current === session && Date.now() >= data.lockAt) {
+        expire()
+        toast('Session ended. Sign in again to continue.')
+      }
+    }
+    const alarm = setTimeout(check, Math.max(0, data.lockAt - Date.now()))
+    window.addEventListener('pageshow', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      clearTimeout(alarm)
+      window.removeEventListener('pageshow', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [session, data?.lockAt])
   function toast(v) {
     setNotice(v)
     clearTimeout(timer.current)
@@ -351,6 +374,8 @@ export default function Home() {
   }
   function expire() {
     generation.current++
+    sessionRef.current = null
+    setCalendar(false)
     close()
     reset()
     setTab('Overview')
@@ -383,6 +408,8 @@ export default function Home() {
   }, [term, data])
   const stream = useUpdates({ data, now, setNow, load, api, expire, toast })
   async function load() {
+    if (session && sessionRef.current !== session) return
+    const requested = Date.now()
     const version = ++generation.current
     try {
       const v = await api('dashboard')
@@ -391,7 +418,13 @@ export default function Home() {
         window.location.reload()
         return
       }
-      setData(v)
+      const lockAt = requested + v.user.validMs
+      if (!Number.isFinite(lockAt) || lockAt <= Date.now()) {
+        expire()
+        return
+      }
+      sessionRef.current = v.user.session
+      setData({ ...v, lockAt, synced: Date.now() })
       setNow(Date.now())
       setError('')
       setAuth(true)
@@ -684,6 +717,15 @@ export default function Home() {
           </div>
         </header>
         <div className="content">
+          {(error || stream.state === 'Offline') && (
+            <div className="offlineBanner" role="alert">
+              <AlertTriangle size={17} />
+              <span>
+                Connection lost. Showing records from {fmt(data.synced)} IST. Changes need a connection.
+              </span>
+              <button onClick={load}>Try again</button>
+            </div>
+          )}
           <div className="pageTitle between">
             <div>
               <div className="row">

@@ -2387,3 +2387,24 @@ td:nth-child(6) {
     flex-wrap: wrap;
   }
 }
+
+.offlineBanner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 18px;
+  border: 1px solid #f4d793;
+  border-radius: 10px;
+  background: #fff8e9;
+  color: #884900;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.offlineBanner span {
+  flex: 1;
+}
+.offlineBanner > svg,
+.offlineBanner > button {
+  flex-shrink: 0;
+}

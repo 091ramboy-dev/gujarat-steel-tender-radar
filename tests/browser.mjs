@@ -7,9 +7,9 @@ import { setTimeout as wait } from 'node:timers/promises'
 import { provisionRuntime } from '../scripts/runtime-role.mjs'
 import { otp } from '../lib/security.mjs'
 import { unseal } from '../lib/db.mjs'
-import { cluster } from '../scripts/local.mjs'
+import { testDatabase } from './database.mjs'
 import { pool, query, one, migrate, hash, random } from '../lib/db.mjs'
-const db = await cluster('ui-' + process.pid, 55446)
+const db = await testDatabase(55446)
 let web
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium' })
 try {
@@ -107,6 +107,9 @@ try {
   await page.locator('dialog').waitFor({ state: 'hidden' })
   await btn('Filters').click()
   await page.getByLabel('Grade', { exact: true }).selectOption('316L')
+  await page.getByLabel('View name').fill('My grade watch')
+  await btn('Save view').click()
+  await page.locator('.viewName').filter({ hasText: 'My grade watch' }).waitFor()
   await page.getByRole('button', { name: /Show \d+ records/ }).click()
   const downloadCsv = page.waitForEvent('download')
   await btn('Export CSV').click()
@@ -143,11 +146,16 @@ try {
   const second = await browser.newPage()
   second.setDefaultTimeout(8000)
   second.on('pageerror', (e) => errors.push(e.message))
+  let streamAttempts = 0
+  await second.route('**/api/live', (route) =>
+    ++streamAttempts === 1 ? route.fulfill({ status: 204 }) : route.continue(),
+  )
   await second.goto(origin)
   await second.locator('input[name=email]').fill(admin.email)
   await second.locator('input[name=password]').fill(admin.password)
   await second.getByRole('button', { name: 'Sign in', exact: true }).click()
   await second.getByRole('button', { name: 'Dashboard updates · Live' }).waitFor()
+  assert.ok(streamAttempts >= 2, 'A permanently closed first stream must be retried')
   const unique = 'SS 304 plate live check'
   const start = Date.now()
   const imported = await page.request.post(origin + '/api/import', {
@@ -187,6 +195,14 @@ try {
   await page.getByRole('button', { name: /^My queue · 1/ }).click()
   await card.getByRole('button', { name: 'Remind in 1 hour' }).click()
   await card.getByText(/Follow-up ·/).waitFor()
+  await btn('Deadline Calendar').click()
+  const calendarDownload = page.waitForEvent('download')
+  await page.getByRole('button', { name: /Export calendar \(/ }).click()
+  const ics = readFileSync(await (await calendarDownload).path(), 'utf8')
+  assert.match(ics, /BEGIN:VCALENDAR/)
+  assert.match(ics, /BEGIN:VEVENT/)
+  assert.ok(!ics.includes(unique))
+  assert.doesNotMatch(ics, /Temporary workshop|Sanand/)
   await btn('Notifications').click()
   await btn('Mark all read').click()
   await page.getByText('Unread (0)', { exact: true }).waitFor()
@@ -218,6 +234,17 @@ try {
   console.log(
     'CSP nonce, live conflict detection, task assignment, alerts, revocation, authenticator and recovery login passed',
   )
+  const beforeOffline = await page.request.get(origin + '/api/dashboard')
+  const { user } = await beforeOffline.json()
+  await query("update sessions set expires=now()+interval '5 seconds' where id=$1", [user.session])
+  await page.reload()
+  await page.getByRole('button', { name: 'Dashboard updates · Live' }).waitFor()
+  await page.getByRole('button', { name: unique, exact: true }).waitFor()
+  await page.context().setOffline(true)
+  await page.getByText(/Connection lost. Showing records/).waitFor()
+  await btn('Sign in').waitFor()
+  assert.ok(!(await page.locator('body').innerText()).includes('Temporary workshop'))
+  console.log('Closed stream recovery and offline privacy timeout passed')
   assert.deepEqual(errors, [])
   console.log(
     'Browser import, workflow, history, record edits, export, lead & report PDF, health, calendar and responsive views passed',

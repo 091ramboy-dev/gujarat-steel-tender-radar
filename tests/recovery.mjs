@@ -1,4 +1,4 @@
-import { cluster } from '../scripts/local.mjs'
+import { testDatabase } from './database.mjs'
 import { promisify } from 'node:util'
 import { execFile } from 'node:child_process'
 import { initialize, random, pool, one } from '../lib/db.mjs'
@@ -6,11 +6,10 @@ import { readdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 const run = promisify(execFile)
-const name = 'recovery-' + process.pid
-const clusterDb = await cluster(name, 55443)
+const clusterDb = await testDatabase(55443)
 try {
   process.env.BACKUP_KEY = random()
-  process.env.BACKUP_DIR = resolve('.runtime', name, 'backups')
+  process.env.BACKUP_DIR = resolve(clusterDb.dir, 'backups')
   await initialize()
   await run(process.execPath, ['scripts/backup.mjs'])
   const file = (await readdir(process.env.BACKUP_DIR)).find((f) => f.endsWith('.enc'))
@@ -18,7 +17,7 @@ try {
   const input = resolve(process.env.BACKUP_DIR, file),
     output = input + '.dump'
   await run(process.execPath, ['scripts/backup.mjs', '--decrypt', input, output])
-  await clusterDb.createDatabase('verify')
+  await clusterDb.db.createDatabase('verify')
   const url = new URL(process.env.DATABASE_URL)
   url.pathname = '/verify'
   await run('pg_restore', ['--no-owner', '--no-acl', '--exit-on-error', '--dbname=verify', output], {
@@ -30,7 +29,7 @@ try {
       PGPASSWORD: url.password,
     },
   })
-  const restored = clusterDb.getPgClient('verify')
+  const restored = clusterDb.db.getPgClient('verify')
   await restored.connect()
   try {
     const { rows } = await restored.query("select email from accounts where role='admin'")

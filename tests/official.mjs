@@ -1,13 +1,13 @@
 // Explicit opt-in network smoke test. Test-only Postgres and a loopback SMTP sink.
 import assert from 'node:assert/strict'
 import { SMTPServer } from 'smtp-server'
-import { cluster } from '../scripts/local.mjs'
+import { testDatabase } from './database.mjs'
 import { initialize, pool, query, one } from '../lib/db.mjs'
 import { checkSource } from '../lib/sources.mjs'
 import { POST, GET } from '../app/api/[...path]/route.js'
 import { schedule } from '../lib/reports.mjs'
 import { istDay, instant, day } from '../lib/core.mjs'
-const db = await cluster('official-' + process.pid, 55442)
+const db = await testDatabase(55442)
 let accepted = 0
 const smtp = new SMTPServer({
   authOptional: true,

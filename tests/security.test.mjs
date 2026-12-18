@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { createHmac } from 'node:crypto'
-import { cluster } from '../scripts/local.mjs'
+import { testDatabase } from './database.mjs'
 import { initialize, random, query, one, pool, unseal, addUser } from '../lib/db.mjs'
 import { otp, base32 } from '../lib/security.mjs'
 import { ingest } from '../lib/leads.mjs'
@@ -38,7 +38,7 @@ const login = async (credentials) => {
   return r.headers.get('set-cookie').split(';')[0]
 }
 before(async () => {
-  db = await cluster('auth-' + process.pid, 55447)
+  db = await testDatabase(55447)
   process.env.RADAR_ORIGIN = site
   process.env.INTEGRATION_SECRETS = JSON.stringify({ hooks: { website: 'testing-key' } })
   await initialize()
@@ -183,6 +183,19 @@ test('Authenticator pairing verifies an RFC 6238 code, protects the secret and r
   assert.equal((await api('mfa/disable', { ...input, code: replacement.codes[0] })).status, 200)
   const dashboard = await (await api('dashboard')).text()
   assert.ok(!dashboard.includes(start.key) && !dashboard.includes(codes[0]))
+})
+test('A stale browser tab cannot read, edit or sign out a replacement session', async () => {
+  const stale = (await (await api('dashboard', undefined, readCookie)).json()).user
+  const current = (await (await api('dashboard', undefined, cookie)).json()).user
+  assert.ok(current.validMs > 0 && current.validMs <= 3600000)
+  const header = { 'X-Radar-Session': stale.session }
+  assert.equal((await api('dashboard', undefined, cookie, header)).status, 401)
+  assert.equal((await api('views', { name: 'Stale edit' }, cookie, header)).status, 401)
+  const logout = await api('logout', {}, cookie, header)
+  assert.equal(logout.status, 401)
+  assert.equal(logout.headers.has('set-cookie'), false)
+  assert.equal((await api('security', undefined, cookie, { 'X-Radar-Session': current.session })).status, 200)
+  assert.equal((await api('security', undefined, '', { 'X-Radar-Session': current.session })).status, 401)
 })
 test('Inactive sessions expire and a missing session cannot refresh itself', async () => {
   const temp = await login(reader)

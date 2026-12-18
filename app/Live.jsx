@@ -60,7 +60,7 @@ export function useUpdates({ data, now, setNow, load, api, expire, toast }) {
     callbacks = useRef({})
   const events = collect(data, now)
   const unread = events.filter((e) => !e.seen)
-  callbacks.current = { load, expire, toast }
+  callbacks.current = { load, expire, toast, lockAt: data?.lockAt }
   useEffect(() => {
     recent.current = null
     if (!session) return
@@ -70,7 +70,10 @@ export function useUpdates({ data, now, setNow, load, api, expire, toast }) {
       lastPulse = 0,
       lastFetch = Date.now(),
       touchAt = Date.now(),
-      pollTimer
+      pollTimer,
+      reconnectTimer,
+      opening = 0,
+      retry = 1500
     const refresh = () => {
       if (ended) return
       lastFetch = Date.now()
@@ -90,6 +93,7 @@ export function useUpdates({ data, now, setNow, load, api, expire, toast }) {
       callbacks.current.expire()
     }
     const heard = () => {
+      retry = 1500
       lastPulse = Date.now()
       stamp(lastPulse)
       setState('Live')
@@ -99,15 +103,33 @@ export function useUpdates({ data, now, setNow, load, api, expire, toast }) {
       lastPulse = 0
       setState(navigator.onLine ? 'Polling' : 'Offline')
     }
-    const connect = () => {
+    function disconnect() {
+      clearTimeout(reconnectTimer)
+      stream?.close()
+      stream = null
+      opening = 0
+      fallback()
+    }
+    // Some proxies close streams permanently (HTTP 204 or a failed handshake).
+    // Retry those explicitly, and restart open streams that have stopped sending heartbeats.
+    function retryStream() {
       if (ended) return
+      disconnect()
+      if (!navigator.onLine || !window.EventSource) return
+      reconnectTimer = setTimeout(connect, retry + Math.random() * 400)
+      retry = Math.min(60000, retry * 2)
+    }
+    function connect() {
+      if (ended) return
+      clearTimeout(reconnectTimer)
       stream?.close()
       if (!navigator.onLine || !window.EventSource) {
         fallback()
         return
       }
       setState('Connecting')
-      stream = new EventSource('/api/live')
+      opening = Date.now()
+      const active = (stream = new EventSource('/api/live'))
       stream.addEventListener('ready', () => {
         heard()
         change()
@@ -119,16 +141,21 @@ export function useUpdates({ data, now, setNow, load, api, expire, toast }) {
       })
       stream.addEventListener('revoked', revoke)
       stream.onerror = () => {
-        fallback()
-        if (stream.readyState === EventSource.CLOSED) change()
+        if (ended || active !== stream) return
+        if (active.readyState === EventSource.CLOSED) change()
+        retryStream()
       }
     }
     function touch() {
       if (ended || !navigator.onLine || Date.now() - touchAt < 60000) return
       touchAt = Date.now()
-      api('touch', {}).catch((e) => {
-        if (e.status === 401) revoke()
-      })
+      api('touch', {})
+        .then(() => {
+          if (callbacks.current.lockAt - Date.now() < 240000) change()
+        })
+        .catch((e) => {
+          if (e.status === 401) revoke()
+        })
     }
     function wake() {
       if (document.hidden || ended) return
@@ -136,27 +163,27 @@ export function useUpdates({ data, now, setNow, load, api, expire, toast }) {
       change()
     }
     connect()
-    const started = Date.now()
     pollTimer = setInterval(() => {
       if (ended) return
       const t = Date.now()
       setNow(t)
-      if (t - (lastPulse || started) > 45000) fallback()
+      if (stream && t - (lastPulse || opening) > 45000) retryStream()
       if (t - lastFetch >= (lastPulse && t - lastPulse < 45000 ? 120000 : 15000)) refresh()
     }, 5000)
     const activity = ['pointerdown', 'keydown', 'wheel', 'touchstart']
     activity.forEach((k) => window.addEventListener(k, touch, { passive: true }))
     document.addEventListener('visibilitychange', wake)
     window.addEventListener('online', wake)
-    window.addEventListener('offline', fallback)
+    window.addEventListener('offline', disconnect)
     return () => {
       ended = true
       clearTimeout(timer)
+      clearTimeout(reconnectTimer)
       clearInterval(pollTimer)
       stream?.close()
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', wake)
-      window.removeEventListener('offline', fallback)
+      window.removeEventListener('offline', disconnect)
       activity.forEach((k) => window.removeEventListener(k, touch))
     }
   }, [session])
@@ -240,6 +267,8 @@ export function ConnectionDialog({ stream, data, now, close, go, load, error, br
                 : 'The dashboard checks for changes every 15 seconds while the live connection recovers.')}
           </p>
           <small>
+            Last sync · {fmt(data.synced)} IST
+            <br />
             Last signal · {stream.pulse ? fmt(stream.pulse) : 'Waiting'} &nbsp; Worker ·{' '}
             {age(data.worker, now)}
           </small>

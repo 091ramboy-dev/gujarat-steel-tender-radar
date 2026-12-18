@@ -125,12 +125,16 @@ async function handle(req, ctx) {
     }
     return login(body, req)
   }
+  const user = await currentUser(token)
+  // A second tab can replace the shared cookie while an earlier operator has an edit open.
+  // The public session ID is a consistency check. Authentication still requires the HttpOnly cookie.
+  const expected = req.headers.get('x-radar-session')
+  if (expected && expected !== user?.session) return fail('Your session changed. Sign in again.', 401)
   if (op === 'logout' && post) {
     const ended = await one('delete from sessions where token=$1 returning email', [token])
     if (ended) await audit(ended.email, 'Signed out')
     return json({}, 200, sessionCookie())
   }
-  const user = await currentUser(token)
   if (!user)
     return json(
       {

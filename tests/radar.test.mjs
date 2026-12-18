@@ -2,11 +2,10 @@ import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHmac } from 'node:crypto'
-import { writeFileSync } from 'node:fs'
 import { chromium } from 'playwright-core'
 import { SMTPServer } from 'smtp-server'
 import { simpleParser } from 'mailparser'
-import { cluster } from '../scripts/local.mjs'
+import { testDatabase } from './database.mjs'
 import { initialize, pool, query, one, unseal, settings, vault, addUser } from '../lib/db.mjs'
 import { active, defaults, day, dueKinds, instant, period, quantity, status } from '../lib/core.mjs'
 import { normalize } from '../lib/match.mjs'
@@ -43,7 +42,7 @@ const enquiry = {
 }
 const rows = () => allLeads(defaults, now)
 before(async () => {
-  db = await cluster('tests-' + process.pid, 55441)
+  db = await testDatabase(55441)
   server = new SMTPServer({
     authOptional: true,
     disabledCommands: ['STARTTLS'],
@@ -203,7 +202,6 @@ test('8. Inbox duplicates, stale retained data, IST report with searchable PDF, 
   assert.equal(msg.attachments.length, 1)
   assert.equal((await one('select state from mail')).state, 'sent')
   const pdf = msg.attachments[0].content
-  writeFileSync('.runtime/acceptance.pdf', pdf)
   const text = execFileSync('pdftotext', ['-', '-'], { input: pdf }).toString()
   assert.match(text, /Dudhsagar Dairy.*Failed/)
   assert.match(text, /2026-08-11/)
